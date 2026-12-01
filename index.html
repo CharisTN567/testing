@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Smart Classroom IoT Dashboard</title>
+  <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+  <style>
+    * { box-sizing: border-box; }
+    body { font-family: 'Segoe UI', system-ui, sans-serif; background: #0f172a; color: #f8fafc; margin: 0; padding: 20px; }
+    .container { max-width: 1000px; margin: 0 auto; }
+    .header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 24px; border-bottom: 1px solid #334155; padding-bottom: 16px; }
+    .badge { padding: 6px 14px; border-radius: 999px; font-size: 13px; font-weight: 600; background: #ef4444; color: #fff; }
+    .badge.online { background: #10b981; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 16px; margin-bottom: 20px; }
+    .card { background: #1e293b; border: 1px solid #334155; border-radius: 12px; padding: 20px; }
+    .card h3 { margin: 0 0 8px 0; font-size: 13px; text-transform: uppercase; letter-spacing: 0.5px; color: #94a3b8; }
+    .value { font-size: 30px; font-weight: 700; color: #38bdf8; }
+    .sub { font-size: 13px; color: #cbd5e1; margin-top: 8px; }
+    .pill { display: inline-block; padding: 2px 8px; border-radius: 6px; font-size: 12px; font-weight: 600; background: #334155; }
+    .pill.alert { background: #dc2626; color: #fff; }
+    .pill.ok { background: #059669; color: #fff; }
+    .controls { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 14px; }
+    button { padding: 11px 18px; border: none; border-radius: 8px; font-size: 14px; font-weight: 600; cursor: pointer; background: #2563eb; color: #fff; transition: 0.2s; }
+    button:hover { background: #1d4ed8; }
+    button.off { background: #475569; }
+    button.off:hover { background: #334155; }
+    button.warn { background: #d97706; }
+    button.warn:hover { background: #b45309; }
+    .footer-info { font-size: 12px; color: #64748b; margin-top: 12px; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <div>
+        <h1 style="margin:0; font-size:22px;">Smart Classroom IoT Monitoring</h1>
+        <small style="color:#94a3b8;">Topik: <code>smartclass/binus-bdg-9941/telemetry</code></small>
+      </div>
+      <div style="display:flex; align-items:center; gap:10px;">
+        <span id="badge-mode" class="pill">MODE: --</span>
+        <span id="status-broker" class="badge">Menghubungkan...</span>
+      </div>
+    </div>
+
+    <div class="grid">
+      <div class="card">
+        <h3>Suhu & Kelembapan (DHT22)</h3>
+        <div class="value"><span id="val-suhu">--</span> °C</div>
+        <div class="sub">Kelembapan: <strong id="val-hum">--</strong>% &bull; <span id="pill-termal" class="pill">--</span></div>
+      </div>
+
+      <div class="card">
+        <h3>Kualitas Udara (MQ-135)</h3>
+        <div class="value"><span id="val-gas">--</span> <span style="font-size:15px; font-weight:400;">ADC</span></div>
+        <div class="sub">Tegangan: <span id="val-volt">--</span> V &bull; <span id="pill-udara" class="pill">--</span></div>
+      </div>
+
+      <div class="card">
+        <h3>Okupansi Ruangan (VL53L0X)</h3>
+        <div class="value"><span id="val-orang">0</span> Orang</div>
+        <div class="sub">Jarak Sensor Pintu: <strong id="val-jarak">--</strong> mm</div>
+      </div>
+
+      <div class="card">
+        <h3>Aktivitas & Aktuator</h3>
+        <div class="value" id="val-pir" style="font-size:22px; padding-top:6px;">--</div>
+        <div class="sub">Lampu: <strong id="st-lampu">--</strong> | Tirai: <strong id="st-tirai">--</strong></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>Kontrol Manual Aktuator</h3>
+      <div class="controls">
+        <button onclick="kirimPerintah({lampu: 1})">Nyalakan Lampu</button>
+        <button class="off" onclick="kirimPerintah({lampu: 0})">Matikan Lampu</button>
+        <button onclick="kirimPerintah({tirai: 1})">Buka Tirai</button>
+        <button class="off" onclick="kirimPerintah({tirai: 0})">Tutup Tirai</button>
+        <button class="warn" onclick="kirimPerintah({reset: 1})">Reset Orang & Mode Auto</button>
+      </div>
+      <div class="footer-info">Pembaruan data terakhir: <span id="last-update">Belum ada data masuk dari ESP32</span></div>
+    </div>
+  </div>
+
+  <script>
+    const topicTelemetry = 'smartclass/binus-bdg-9941/telemetry';
+    const topicKontrol   = 'smartclass/binus-bdg-9941/kontrol';
+
+    const client = mqtt.connect('wss://broker.emqx.io:8084/mqtt', {
+      clientId: 'web_sc_' + Math.random().toString(16).substr(2, 8)
+    });
+
+    client.on('connect', () => {
+      const badge = document.getElementById('status-broker');
+      badge.textContent = 'Broker Online';
+      badge.classList.add('online');
+      client.subscribe(topicTelemetry);
+    });
+
+    client.on('offline', () => {
+      const badge = document.getElementById('status-broker');
+      badge.textContent = 'Terputus';
+      badge.classList.remove('online');
+    });
+
+    client.on('message', (topic, message) => {
+      if (topic !== topicTelemetry) return;
+
+      const data = JSON.parse(message.toString());
+      document.getElementById('val-suhu').textContent  = data.suhu;
+      document.getElementById('val-hum').textContent   = data.kelembapan;
+      document.getElementById('val-gas').textContent   = data.gas;
+      document.getElementById('val-volt').textContent  = data.tegangan;
+      document.getElementById('val-orang').textContent = data.orang;
+      document.getElementById('val-jarak').textContent = data.jarak;
+      document.getElementById('val-pir').textContent   = data.pir === 1 ? 'TERDETEKSI GERAK' : 'TIDAK ADA GERAK';
+      document.getElementById('st-lampu').textContent  = data.lampu === 1 ? 'ON' : 'OFF';
+      document.getElementById('st-tirai').textContent  = data.tirai === 1 ? 'TERBUKA' : 'TERTUTUP';
+      document.getElementById('badge-mode').textContent = 'MODE: ' + data.mode;
+
+      const pillUdara = document.getElementById('pill-udara');
+      pillUdara.textContent = data.udara;
+      pillUdara.className = 'pill ' + (data.udara === 'BURUK' ? 'alert' : 'ok');
+
+      const pillTermal = document.getElementById('pill-termal');
+      pillTermal.textContent = data.termal;
+      pillTermal.className = 'pill ' + (data.termal === 'PANAS' ? 'alert' : 'ok');
+
+      document.getElementById('last-update').textContent = new Date().toLocaleTimeString('id-ID');
+    });
+
+    function kirimPerintah(objekPerintah) {
+      client.publish(topicKontrol, JSON.stringify(objekPerintah));
+    }
+  </script>
+</body>
+</html>
